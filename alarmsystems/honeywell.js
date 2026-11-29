@@ -22,7 +22,7 @@ class HoneywellDSC extends alarms.AlarmBase {
             this.DSCReset = config.DSCReset;
             this.DSCExit = config.DSCExit;
         }
-        this.axiosHeaderConfig = {headers:{
+        this.axiosHeaderConfig = {timeout:5000, headers:{
             'Authorization':this.key,
             'Content-Type':'application/json',
             'Accept':'application/json'
@@ -42,7 +42,7 @@ class HoneywellDSC extends alarms.AlarmBase {
             return true;
         }
         catch (e) {
-            this.log(e);
+            this.log(e && e.message ? e.message : e);
             return false;
         }
     }
@@ -87,11 +87,11 @@ class HoneywellDSC extends alarms.AlarmBase {
                 }
                 return true;
             }
-            else 
+            else
                 throw 'getAlarmState failed with response status of '+response.status;
         }
         catch (e) {
-            this.log(e);
+            this.log(e && e.message ? e.message : e);
             return false;
         }
     }
@@ -137,7 +137,7 @@ class HoneywellDSC extends alarms.AlarmBase {
                 throw 'setAlarmState failed with response status of '+response.status;
         }
         catch (err) {
-            this.log(err);
+            this.log(err && err.message ? err.message : err);
             return false;
         }
     }
