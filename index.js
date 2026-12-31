@@ -20,20 +20,20 @@ class AlarmdecoderPlatform {
         this.createSwitch = config.useSwitches;
         this.zoneAccessories = [];  // holds accessories pulled from cache before attachment
         config.DSCorHoneywell ? this.platformType = config.DSCorHoneywell : this.platformType = config.platformType;  // back compatibility
-        
+
         // setting alarm class type
         let rePlatformType = new RegExp('dsc|honeywell','i');
-        if(rePlatformType.exec(this.platformType)) 
+        if(rePlatformType.exec(this.platformType))
             this.alarmSystem = new alarms.HoneywellDSC(log, config);
         rePlatformType = new RegExp('interlogix|ge|caddx','i');
-        if(rePlatformType.exec(this.platformType)) 
+        if(rePlatformType.exec(this.platformType))
             this.alarmSystem = new alarms.Interlogix(log, config);
         if(!this.alarmSystem) {
             this.log('no system specified, assuming Honeywell, please add platformType variable to your config.json');
             this.alarmSystem = new alarms.HoneywellDSC(log, config);
         }
         debug('platform class in use: '+this.alarmSystem.constructor.name);
-        
+
         if(api) {
             this.api = api;
             this.api.on('didFinishLaunching', ()=>{
@@ -61,15 +61,15 @@ class AlarmdecoderPlatform {
             this.log(accessory.displayName, 'Identify!!!');
             callback();
         });
-        if(accessory.getService(Service.ContactSensor)) { 
+        if(accessory.getService(Service.ContactSensor)) {
             accessory.getService(Service.ContactSensor)
                 .getCharacteristic(Characteristic.ContactSensorState)
                 .on('get', (callback)=>{
                     this.getZoneState(accessory.displayName,callback);
                 });
-            this.zoneAccessories.push(accessory); 
+            this.zoneAccessories.push(accessory);
             accessory.getService(Service.AccessoryInformation)
-                .setCharacteristic(Characteristic.Model, 'alarmdecoder contact sensor');          
+                .setCharacteristic(Characteristic.Model, 'alarmdecoder contact sensor');
         }
         else if(accessory.getService(Service.MotionSensor)) {
             accessory.getService(Service.MotionSensor)
@@ -107,13 +107,8 @@ class AlarmdecoderPlatform {
                 .on('get', (callback)=>this.getAlarmState(callback));
             accessory.getService(Service.SecuritySystem)
                 .getCharacteristic(Characteristic.SecuritySystemTargetState)
-                .on('get', (callback)=>this.getAlarmState(callback))
-                .on('set', (state,callback)=>{
-                    this.setAlarmtoState(state,callback);
-                    accessory.getService(Service.SecuritySystem)
-                        .setCharacteristic(Characteristic.SecuritySystemCurrentState,
-                            state);
-                });
+                .on('get', (callback)=>this.getAlarmState(callback, true))
+                .on('set', (state, callback) => this._setTarget(state, callback));
             accessory.getService(Service.AccessoryInformation)
                 .setCharacteristic(Characteristic.Model, 'alarmdecoder alarm system');
             this.alarmSystem.accessory = accessory;
@@ -158,7 +153,7 @@ class AlarmdecoderPlatform {
             this.log('found security system from cache, skipping');
 
         // zone setup
-        if(await this.alarmSystem.initZones()) {
+        if(await this._initZonesRetry()) {
             // go through each cache entry and match to zone
             for (let zone in this.zoneAccessories) {
                 var cachedZone = this.zoneAccessories[zone];
@@ -219,39 +214,101 @@ class AlarmdecoderPlatform {
 
     httpListener(req, res) {
         var data = '';
-		
+
         if (req.method == 'POST') {
             req.on('data', (chunk) => {
                 data += chunk;
-            });		
+            });
             req.on('end', () => {
                 debug('Received notification and body data:');
                 if(this.debug)
                     debug(data.toString());
             });
-        }	
+        }
         res.writeHead(200, {'Content-Type': 'text/plain'});
         res.end();
         debug('Getting current state since ping received');
-        this._getStateFromAlarm(true);
+        this._getStateFromAlarm('notify');
     }
 
-    // private method used by registered functions to get state from Alarm
-    async _getStateFromAlarm(report=false) {
+    async _setTarget(state, callback) {
+        if (this._writing) return callback(new Error('Alarm command already in progress'));
+        this._writing = true;
+        let error;
         try {
-            await this.alarmSystem.getAlarmState();
+            const sent = await this.alarmSystem.setAlarmState(state);
+            if (sent) await new Promise(resolve => setTimeout(resolve, 2500));
+            const refreshed = await this._getStateFromAlarm('notify');
+            if (!sent || !refreshed || this.alarmSystem.state !== state)
+                error = new Error('Alarm panel did not confirm the requested mode');
+        } catch (e) {
+            error = new Error('Unable to confirm alarm mode');
         }
-        catch (e) {
-            this.log(e);
-            return false;
+        this._writing = false;
+        callback(error || null);
+    }
+
+    // one API call at a time, shared by all callers; brief fail-fast after an error
+    _fetch() {
+        if (this._inflight) return this._inflight;
+        if (Date.now() - (this._lastFail || 0) < 2000) return Promise.resolve(false);
+        this._inflight = Promise.resolve()
+            .then(() => this.alarmSystem.getAlarmState())
+            .catch(e => { this.log(e && e.message ? e.message : e); return false; })
+            .then(ok => {
+                this._inflight = null;
+                ok = ok && Number.isInteger(this.alarmSystem.state) && this.alarmSystem.state >= 0 && this.alarmSystem.state <= 4;
+                if (ok) {
+                    this._lastOK = Date.now();
+                    if (this.alarmSystem.state !== 4) this._lastNon4 = this.alarmSystem.state;
+                }
+                else {
+                    this._lastOK = 0;
+                    this._lastFail = Date.now();
+                }
+                return !!ok;
+            });
+        return this._inflight;
+    }
+
+    // HomeKit reads. Fresh data (<30s): answer now, refresh in background if >2s old.
+    // Older or none: fetch first; if AlarmDecoder unreachable -> error ("No Response"), never stale state.
+    _read(callback, value) {
+        const answer = ok => {
+            const v = ok ? value() : undefined;
+            if (v === undefined || v === null) callback(new Error('alarmdecoder: no current data'));
+            else callback(null, v);
+        };
+        const age = Date.now() - (this._lastOK || 0);
+        const busy = !!this._inflight; // a fetch is already running: share it, its owner pushes updates
+        if (this.alarmSystem.state !== null && age < 30000) {
+            answer(true);
+            if (age > 2000 && !busy) this._getStateFromAlarm(true);
         }
+        else (busy ? this._fetch() : this._getStateFromAlarm(true)).then(answer);
+    }
+
+    // keep retrying zone load (10s doubling to 5 min) instead of giving up at startup
+    async _initZonesRetry() {
+        for (let wait = 10; !(await this.alarmSystem.initZones()); wait = Math.min(wait * 2, 300)) {
+            this.alarmSystem.alarmZones.length = 0;
+            this.log('zone load failed, retrying in ' + wait + 's');
+            await new Promise(r => setTimeout(r, wait * 1000));
+        }
+        return true;
+    }
+
+    async _getStateFromAlarm(report=false) {
+        if (report === 'notify' && this._inflight) await this._inflight; // need data newer than the event
+        if (!(await this._fetch())) return false;
         /* 0 = stay, 1 = away, 2 = night, 3 = disarmed, 4 = alarm */
-        if(report) {
+        if(report && this.alarmSystem.accessory) {
             //update alarm
             this.alarmSystem.accessory.getService(Service.SecuritySystem)
                 .updateCharacteristic(Characteristic.SecuritySystemCurrentState, this.alarmSystem.state);
-            this.alarmSystem.accessory.getService(Service.SecuritySystem)
-                .updateCharacteristic(Characteristic.SecuritySystemTargetState, this.alarmSystem.state);      
+            if (this.alarmSystem.state !== 4)
+                this.alarmSystem.accessory.getService(Service.SecuritySystem)
+                    .updateCharacteristic(Characteristic.SecuritySystemTargetState, this.alarmSystem.state);
 
             //update switches
             var switchToSet=null;
@@ -271,17 +328,18 @@ class AlarmdecoderPlatform {
             default:
                 break;
             }
-            for(let toggle in this.switchAccessories) 
+            for(let toggle in this.switchAccessories)
                 if (this.switchAccessories[toggle].displayName == switchToSet)
                     this.switchAccessories[toggle].getService(Service.Switch)
                         .updateCharacteristic(Characteristic.On,true);
                 else
                     this.switchAccessories[toggle].getService(Service.Switch)
                         .updateCharacteristic(Characteristic.On,false);
-            
+
             // update zones
             for(let alarmZone in this.alarmSystem.alarmZones) {
                 alarmZone=this.alarmSystem.alarmZones[alarmZone];
+                if (!alarmZone.accessory) continue;
                 if(alarmZone.accessory.getService(Service.MotionSensor)) {
                     alarmZone.accessory.getService(Service.MotionSensor)
                         .updateCharacteristic(Characteristic.MotionDetected, alarmZone.faulted);
@@ -316,42 +374,31 @@ class AlarmdecoderPlatform {
         return true;
     }
 
-    async getZoneState(displayName, callback) {
+    getZoneState(displayName, callback) {
         debug('getting state for Zone: '+displayName);
-        await this._getStateFromAlarm(false); // avoid out-of-sync errors by getting the whole state tree but don't push, just wait on the callback to do it
-        var found = false;
-        for(let alarmZone in this.alarmSystem.alarmZones) {
-            alarmZone=this.alarmSystem.alarmZones[alarmZone];
-            if((alarmZone.zoneID+' '+alarmZone.name)==displayName) {
-                if(alarmZone.accessory.getService(Service.MotionSensor))
-                    callback(null, alarmZone.faulted);
-                else {
-                    callback(null, alarmZone.faulted ? 1 : 0);
-                }
-                return;
-            }
-        }
-        debug('zone '+displayName+' not found');
-        callback(null, 0);
+        this._read(callback, () => {
+            const z = this.alarmSystem.alarmZones.find(z => (z.zoneID+' '+z.name) == displayName);
+            if (!z || !z.accessory) return undefined; // unknown zone -> No Response, not "closed"
+            return z.accessory.getService(Service.MotionSensor) ? z.faulted : (z.faulted ? 1 : 0);
+        });
     }
 
-    getAlarmState(callback) {
+    // target=true for SecuritySystemTargetState (valid 0-3 only)
+    getAlarmState(callback, target=false) {
         debug('getting state for Alarm: '+this.name);
-        callback(null, this.alarmSystem.state);
+        this._read(callback, () => {
+            if (!target) return this.alarmSystem.state;
+            return this.alarmSystem.state === 4 ? this._lastNon4 : this.alarmSystem.state;
+        });
     }
 
     getSwitchState(switchType, callback) {
         debug('getting state for Switch: '+ switchType);
-        if(switchType == 'panic' && this.alarmSystem.state==4)
-            callback(null,true);
-        else if (switchType == 'stay' && this.alarmSystem.state==0)
-            callback(null,true);
-        else if (switchType == 'away' && this.alarmSystem.state==1)
-            callback(null,true);
-        else if (switchType == 'night' && this.alarmSystem.state==2)
-            callback(null,true);
-        else
-            callback(null,false);
+        this._read(callback, () => {
+            const st = this.alarmSystem.state;
+            return (switchType=='panic' && st==4) || (switchType=='stay' && st==0) ||
+                   (switchType=='away' && st==1) || (switchType=='night' && st==2);
+        });
     }
 
     async setSwitchState(state, switchType, callback) {
@@ -369,7 +416,7 @@ class AlarmdecoderPlatform {
                 this.setAlarmtoState(Characteristic.SecuritySystemTargetState.STAY_ARM, callback);
             else if (switchType == 'chime')
                 this.setAlarmtoState('chime',callback);
-            else   
+            else
                 callback('invalid switch type',null);
         }
     }

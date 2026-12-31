@@ -4,7 +4,7 @@ var axios = require('axios');
 class Interlogix extends alarms.AlarmBase {
     constructor (log, config) {
         super(log);
-        this.axiosConfig = {headers:{
+        this.axiosConfig = {timeout:5000, headers:{
             'Content-Type':'application/json',
             'Accept':'application/json'
         }};
@@ -54,40 +54,40 @@ class Interlogix extends alarms.AlarmBase {
             return true;
         }
         catch (e) {
-            this.log(e);
+            this.log(e && e.message ? e.message : 'Interlogix request failed');
             return false;
         }
     }
 
     /* 0 = stay, 1 = away, 2 = night, 3 = disarmed, 4 = alarm */
     async setAlarmState(state) {
-        this.state = state; //clears linter error
         try {
+            let params;
             switch(state) {
             case 0: // stay | home
-                this.axiosConfig.params = {'cmd':'arm','type':'stay'};
+                params = {'cmd':'arm','type':'stay'};
                 break;
             case 1: // away | exit
-                this.axiosConfig.params = {'cmd':'arm','type':'exit'};
+                params = {'cmd':'arm','type':'exit'};
                 break;
             case 2: // night (use interlogix auto)
-                this.axiosConfig.params = {'cmd':'arm','type':'auto'};
+                params = {'cmd':'arm','type':'auto'};
                 break;
             case 3: // disarmed
-                this.axiosConfig.params = {'cmd':'disarm','type':'stay','master_pin':this.setPIN};
+                params = {'cmd':'disarm','type':'stay','master_pin':this.setPIN};
                 break;
             case 4: // alarming | panic
                 throw 'panic button not supported';
             case 'chime':
                 throw 'chime button not supported';
             }
-            var response = await axios.get(this.setURL,this.axiosConfig);
+            var response = await axios.get(this.setURL, Object.assign({}, this.axiosConfig, {params}));
             if(response.status==200 || response.status==204) //should be a 204
                 return true;
             else
                 throw 'setAlarmState failed with response status of '+response.status;
         } catch(e) {
-            this.log(e);
+            this.log(e && e.message ? e.message : 'Interlogix request failed');
             return false;
         }
     }
@@ -106,7 +106,7 @@ class Interlogix extends alarms.AlarmBase {
             return true;
         }
         catch(e) {
-            this.log(e);
+            this.log(e && e.message ? e.message : 'Interlogix request failed');
             return false;
         }
     }
