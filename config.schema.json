@@ -1,0 +1,127 @@
+{
+  "pluginAlias": "alarmdecoder-platform",
+  "pluginType": "platform",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "title": "Alarm name",
+        "type": "string",
+        "default": "Alarm System",
+        "required": true
+      },
+      "platformType": {
+        "title": "Panel type",
+        "type": "string",
+        "enum": [
+          "Honeywell",
+          "DSC",
+          "Interlogix"
+        ],
+        "description": "For legacy configurations, DSCorHoneywell takes precedence. Remove that setting before switching types."
+      },
+      "port": {
+        "title": "Notification port",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535,
+        "default": 8888,
+        "required": true
+      },
+      "stateURL": {
+        "title": "Panel state URL",
+        "type": "string",
+        "required": true
+      },
+      "zoneURL": {
+        "title": "Zones URL",
+        "type": "string",
+        "required": true
+      },
+      "setURL": {
+        "title": "Command URL",
+        "type": "string",
+        "required": true
+      },
+      "key": {
+        "title": "AlarmDecoder API key",
+        "type": "string",
+        "format": "password"
+      },
+      "setPIN": {
+        "title": "Panel PIN",
+        "type": "string",
+        "format": "password"
+      },
+      "panicKey": {
+        "title": "Panic key",
+        "type": "string"
+      },
+      "chimeKey": {
+        "title": "Chime key",
+        "type": "string"
+      },
+      "useSwitches": {
+        "title": "Built-in switches",
+        "description": "Turning any built-in switch off sends disarm, including panic and chime. Interlogix only supports away, stay and night.",
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "title": "Switch",
+          "type": "string",
+          "enum": [
+            "away",
+            "stay",
+            "night",
+            "panic",
+            "chime"
+          ]
+        }
+      },
+      "customButtons": {
+        "title": "AlarmDecoder momentary buttons",
+        "type": "array",
+        "description": "Each press sends the exact keys specified. Do not expose sensitive commands through switches.",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "title": "Button name",
+              "type": "string",
+              "required": true,
+              "minLength": 1
+            },
+            "keys": {
+              "title": "Key sequence",
+              "type": "string",
+              "format": "password",
+              "required": true,
+              "minLength": 1
+            }
+          }
+        }
+      },
+      "DSCStay": {
+        "title": "DSCStay",
+        "type": "string"
+      },
+      "DSCAway": {
+        "title": "DSCAway",
+        "type": "string"
+      },
+      "DSCReset": {
+        "title": "DSCReset",
+        "type": "string"
+      },
+      "DSCExit": {
+        "title": "DSCExit",
+        "type": "string"
+      },
+      "DSCorHoneywell": {
+        "title": "Legacy panel type",
+        "type": "string",
+        "description": "Existing installations only. This setting overrides Panel type."
+      }
+    }
+  }
+}
