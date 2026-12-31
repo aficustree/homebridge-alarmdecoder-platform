@@ -42,7 +42,7 @@ class HoneywellDSC extends alarms.AlarmBase {
             return true;
         }
         catch (e) {
-            this.log(e && e.message ? e.message : e);
+            this.log(e && e.message ? e.message : 'Honeywell request failed');
             return false;
         }
     }
@@ -91,7 +91,7 @@ class HoneywellDSC extends alarms.AlarmBase {
                 throw 'getAlarmState failed with response status of '+response.status;
         }
         catch (e) {
-            this.log(e && e.message ? e.message : e);
+            this.log(e && e.message ? e.message : 'Honeywell request failed');
             return false;
         }
     }
@@ -137,7 +137,7 @@ class HoneywellDSC extends alarms.AlarmBase {
                 throw 'setAlarmState failed with response status of '+response.status;
         }
         catch (err) {
-            this.log(err && err.message ? err.message : err);
+            this.log(err && err.message ? err.message : 'Honeywell command failed');
             return false;
         }
     }
