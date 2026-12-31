@@ -14,19 +14,34 @@ class Interlogix extends alarms.AlarmBase {
         this.setPIN = config.setPIN;
     }
 
+    // Preserve accessory references across polls. Missing readings are unknown, not closed.
+    _syncZones(rows) {
+        const zones = new Map(this.alarmZones.map(zone => [String(zone.zoneID), zone]));
+        for (const zone of this.alarmZones) zone.faulted = null;
+        for (const row of rows) {
+            if (!row || row.number == null || String(row.number).trim() === '') continue;
+            const id = String(row.number);
+            let zone = zones.get(id);
+            if (!zone) {
+                if (!row.name) continue;
+                zone = new alarms.AlarmZone(row.number, row.name, JSON.stringify(row.type_flags));
+                zones.set(id, zone);
+                this.alarmZones.push(zone);
+            }
+            if (row.state === true || row.state === 1) zone.faulted = true;
+            else if (row.state === false || row.state === 0) zone.faulted = false;
+            else zone.faulted = null;
+        }
+    }
+
     async getAlarmState() {
         var response = null;
         try {
             // query zone status
             response = await axios.get(this.zoneURL,this.axiosConfig);
-            if ((response.status==200 || response.status==204) && response.data && response.data.zones.length > 0) {
-                let arr = response.data['zones'];
-                arr.forEach((element)=> {
-                    this.alarmZones.find(v => v.zoneID === element.number).faulted = element.state;
-                });
-            }
-            else
-                throw 'getAlarmState failed or generated null data at zone query with response status of '+response.status+' and data of: '+JSON.stringify(response.data);
+            const rows = response.data && response.data.zones;
+            if (response.status !== 200 || !Array.isArray(rows) || !rows.length)
+                throw new Error('Invalid Interlogix zone response');
 
             // query partition status
             response = await axios.get(this.stateURL,this.axiosConfig);
@@ -50,7 +65,7 @@ class Interlogix extends alarms.AlarmBase {
             else
                 throw 'getAlarmState failed at partition query with response status of '+response.status;
 
-
+            this._syncZones(rows);
             return true;
         }
         catch (e) {
@@ -95,11 +110,8 @@ class Interlogix extends alarms.AlarmBase {
     async initZones() {
         try {
             var response = await axios.get(this.zoneURL,this.axiosConfig);
-            if ((response.status==200 || response.status==204) && response.data && response.data.zones.length > 0) {
-                let arr = response.data['zones'];
-                arr.forEach(element => 
-                    this.alarmZones.push(new alarms.AlarmZone(element.number, element.name,JSON.stringify(element.type_flags)))
-                );
+            if ((response.status==200 || response.status==204) && response.data && Array.isArray(response.data.zones) && response.data.zones.length > 0) {
+                this._syncZones(response.data.zones);
             }
             else
                 throw 'initZones failed or generated null data with response status of '+response.status+' with data of '+JSON.stringify(response.data);    

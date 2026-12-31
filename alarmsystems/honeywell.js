@@ -121,16 +121,23 @@ class HoneywellDSC extends alarms.AlarmBase {
             state=true;
             break;
         }
-        var tempObj = new Object();
-        tempObj.keys=codeToSend;
-        var body = JSON.stringify(tempObj);
         try {
             // ignore disarm requests if panel is already disarmed and it's a DSC panel (otherwise it rearms itself)
             if(this.isDSC && (state == 3) && (this.state == 3)) {
                 debug('disarm request for DSC panel but system is already disarmed, ignoring');
                 return true;
             }
-            var response = await axios.post(this.setURL,body,this.axiosHeaderConfig);
+            return await this.sendKeys(codeToSend);
+        } catch (err) {
+            this.log('Honeywell command failed');
+            return false;
+        }
+    }
+
+    async sendKeys(keys) {
+        if (typeof keys !== 'string' || !keys.trim()) return false;
+        try {
+            const response = await axios.post(this.setURL, JSON.stringify({keys}), this.axiosHeaderConfig);
             if(response.status==200 || response.status==204) //should be a 204
                 return true;
             else

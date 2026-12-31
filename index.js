@@ -10,6 +10,8 @@ module.exports = function(homebridge){
     homebridge.registerPlatform('homebridge-alarmdecoder-platform', 'alarmdecoder-platform', AlarmdecoderPlatform, true);
 };
 
+const builtins = ['away', 'stay', 'night', 'panic', 'chime'];
+
 class AlarmdecoderPlatform {
     constructor (log, config, api) {
         this.log = log;
@@ -17,7 +19,7 @@ class AlarmdecoderPlatform {
         this.name = config.name;
         this.switchAccessories = []; //used to hold the state dummy switches
         this.alarmSystem = null; // set of the right class during initPlatform
-        this.createSwitch = config.useSwitches;
+
         this.zoneAccessories = [];  // holds accessories pulled from cache before attachment
         config.DSCorHoneywell ? this.platformType = config.DSCorHoneywell : this.platformType = config.platformType;  // back compatibility
 
@@ -31,6 +33,19 @@ class AlarmdecoderPlatform {
         if(!this.alarmSystem) {
             this.log('no system specified, assuming Honeywell, please add platformType variable to your config.json');
             this.alarmSystem = new alarms.HoneywellDSC(log, config);
+        }
+        const requested = Array.isArray(config.useSwitches) ? config.useSwitches : [];
+        this.createSwitch = new Set(requested.filter(name => builtins.includes(name)));
+        this.customButtons = new Map();
+        if (this.alarmSystem.sendKeys && Array.isArray(config.customButtons)) {
+            for (const button of config.customButtons) {
+                if (!button || typeof button.name !== 'string' || typeof button.keys !== 'string') continue;
+                const name = button.name.trim();
+                if (!name || !button.keys.trim() || builtins.includes(name.toLowerCase()) ||
+                    this.customButtons.has(name) || name === this.name) continue;
+                this.customButtons.set(name, button.keys);
+                this.createSwitch.add(name);
+            }
         }
         debug('platform class in use: '+this.alarmSystem.constructor.name);
 
@@ -152,64 +167,53 @@ class AlarmdecoderPlatform {
         else
             this.log('found security system from cache, skipping');
 
-        // zone setup
-        if(await this._initZonesRetry()) {
-            // go through each cache entry and match to zone
-            for (let zone in this.zoneAccessories) {
-                var cachedZone = this.zoneAccessories[zone];
-                for(let adZone in this.alarmSystem.alarmZones) {
-                    let tempZone = this.alarmSystem.alarmZones[adZone];
-                    if (cachedZone.displayName == tempZone.zoneID+' '+tempZone.name) { // need to do name match logic, possibly consider UUID work
-                        this.alarmSystem.alarmZones[adZone].accessory=cachedZone;
-                        break;
-                    }
-                }
+        await this._initZonesRetry();
+        this._zonesReady = true;
+        this._lastOK = 0;
+        this._attachZones();
+        this._syncSwitches();
+        await this._getStateFromAlarm(true);
+    }
+
+    _attachZones() {
+        for (const zone of this.alarmSystem.alarmZones) {
+            if (zone.accessory) continue;
+            const name = zone.zoneID + ' ' + zone.name;
+            const cached = this.zoneAccessories.find(a => a.displayName === name);
+            if (cached) {
+                zone.accessory = cached;
+                continue;
             }
+            const accessory = new Accessory(name, UUIDGen.generate(name));
+            const type = /motion/i.test(name) ? Service.MotionSensor :
+                /smoke/i.test(name) ? Service.SmokeSensor :
+                /carbon/i.test(name) ? Service.CarbonMonoxideSensor : Service.ContactSensor;
+            accessory.addService(type, name);
+            accessory.reachable = true;
+            zone.accessory = accessory;
+            this.addAccessory(accessory, true);
+        }
+    }
 
-            // go through each zone and if it's missing an accessory then add
-            for(let zone in this.alarmSystem.alarmZones) {
-                if(!this.alarmSystem.alarmZones[zone].accessory) { //not already loaded
-                    let tempZone = this.alarmSystem.alarmZones[zone];
-                    let uuid = UUIDGen.generate(tempZone.zoneID+' '+tempZone.name);
-                    let newAccessory = new Accessory(tempZone.zoneID+' '+tempZone.name, uuid);
-                    let reMotion = new RegExp('motion','i');
-                    let reSmoke = new RegExp('smoke','i');
-                    let reCarbon = new RegExp('carbon','i');
-                    if(reMotion.exec(tempZone.zoneID+' '+tempZone.name))
-                        newAccessory.addService(Service.MotionSensor, tempZone.zoneID+' '+tempZone.name);
-                    else if(reSmoke.exec(tempZone.zoneID+' '+tempZone.name))
-                        newAccessory.addService(Service.SmokeSensor, tempZone.zoneID+' '+tempZone.name);
-                    else if(reCarbon.exec(tempZone.zoneID+' '+tempZone.name))
-                        newAccessory.addService(Service.CarbonMonoxideSensor, tempZone.zoneID+' '+tempZone.name);
-                    else
-                        newAccessory.addService(Service.ContactSensor, tempZone.zoneID+' '+tempZone.name);
-                    newAccessory.reachable=true;
-                    this.log(newAccessory);
-                    this.alarmSystem.alarmZones[zone].accessory=newAccessory;
-                    this.addAccessory(newAccessory,true);
-                }
-                else
-                    this.log('found '+this.alarmSystem.alarmZones[zone].accessory.displayName+',from cache, skipping');
+    _syncSwitches() {
+        const removed = this.switchAccessories.filter(a => !this.createSwitch.has(a.displayName));
+        if (removed.length) {
+            this.api.unregisterPlatformAccessories('homebridge-alarmdecoder-platform', 'alarmdecoder-platform', removed);
+            this.switchAccessories = this.switchAccessories.filter(a => this.createSwitch.has(a.displayName));
+        }
+        const existing = new Set(this.switchAccessories.map(a => a.displayName));
+        for (const name of this.createSwitch) {
+            if (existing.has(name)) continue;
+            const uuid = UUIDGen.generate(this.customButtons.has(name) ? 'custom:' + name : name);
+            if (this.zoneAccessories.some(a => a.UUID === uuid)) {
+                this.log('Skipping switch with a duplicate zone name: ' + name);
+                continue;
             }
+            const accessory = new Accessory(name, uuid);
+            accessory.addService(Service.Switch, name);
+            accessory.reachable = true;
+            this.addAccessory(accessory, true);
         }
-
-        // remove from create list any switches that are already cached
-        for (let foundSwitch in this.switchAccessories) {
-            this.log('found switch '+this.switchAccessories[foundSwitch].displayName+' from cache, skipping');
-            this.createSwitch.splice(this.createSwitch.indexOf(this.switchAccessories[foundSwitch].displayName), 1);
-        }
-
-        for (let switchType in this.createSwitch) {
-            debug('adding switch accessory '+this.createSwitch[switchType]);
-            let uuid = UUIDGen.generate(this.createSwitch[switchType]);
-            let newAccessory = new Accessory(this.createSwitch[switchType], uuid);
-            newAccessory.addService(Service.Switch,this.createSwitch[switchType]);
-            newAccessory.reachable=true;
-            this.addAccessory(newAccessory,true);
-            this.switchAccessories.push(newAccessory);
-        }
-
-        this._getStateFromAlarm(true); //inital state seed
     }
 
     httpListener(req, res) {
@@ -302,6 +306,7 @@ class AlarmdecoderPlatform {
         if (report === 'notify' && this._inflight) await this._inflight; // need data newer than the event
         if (!(await this._fetch())) return false;
         /* 0 = stay, 1 = away, 2 = night, 3 = disarmed, 4 = alarm */
+        if (this._zonesReady) this._attachZones();
         if(report && this.alarmSystem.accessory) {
             //update alarm
             this.alarmSystem.accessory.getService(Service.SecuritySystem)
@@ -336,37 +341,22 @@ class AlarmdecoderPlatform {
                     this.switchAccessories[toggle].getService(Service.Switch)
                         .updateCharacteristic(Characteristic.On,false);
 
-            // update zones
-            for(let alarmZone in this.alarmSystem.alarmZones) {
-                alarmZone=this.alarmSystem.alarmZones[alarmZone];
-                if (!alarmZone.accessory) continue;
-                if(alarmZone.accessory.getService(Service.MotionSensor)) {
-                    alarmZone.accessory.getService(Service.MotionSensor)
-                        .updateCharacteristic(Characteristic.MotionDetected, alarmZone.faulted);
-                }
-                else if(alarmZone.accessory.getService(Service.ContactSensor)) {
-                    if(alarmZone.faulted)
-                        alarmZone.accessory.getService(Service.ContactSensor)
-                            .updateCharacteristic(Characteristic.ContactSensorState, 1);
-                    else
-                        alarmZone.accessory.getService(Service.ContactSensor)
-                            .updateCharacteristic(Characteristic.ContactSensorState, 0);
-                }
-                else if(alarmZone.accessory.getService(Service.CarbonMonoxideSensor)) {
-                    if(alarmZone.faulted)
-                        alarmZone.accessory.getService(Service.CarbonMonoxideSensor)
-                            .updateCharacteristic(Characteristic.CarbonMonoxideDetected, 1);
-                    else
-                        alarmZone.accessory.getService(Service.CarbonMonoxideSensor)
-                            .updateCharacteristic(Characteristic.CarbonMonoxideDetected, 0);
-                }
-                else if(alarmZone.accessory.getService(Service.SmokeSensor)) {
-                    if(alarmZone.faulted)
-                        alarmZone.accessory.getService(Service.SmokeSensor)
-                            .updateCharacteristic(Characteristic.SmokeDetected, 1);
-                    else
-                        alarmZone.accessory.getService(Service.SmokeSensor)
-                            .updateCharacteristic(Characteristic.SmokeDetected, 0);
+            // Push errors for unavailable zones, including motion, smoke and CO.
+            for (const zone of this.alarmSystem.alarmZones) {
+                if (!zone.accessory) continue;
+                const types = [
+                    [Service.MotionSensor, Characteristic.MotionDetected],
+                    [Service.ContactSensor, Characteristic.ContactSensorState],
+                    [Service.CarbonMonoxideSensor, Characteristic.CarbonMonoxideDetected],
+                    [Service.SmokeSensor, Characteristic.SmokeDetected]
+                ];
+                for (const [type, characteristic] of types) {
+                    const service = zone.accessory.getService(type);
+                    if (!service) continue;
+                    const value = this._zoneValue(zone);
+                    service.updateCharacteristic(characteristic,
+                        value == null ? new Error('Zone state unavailable') : value);
+                    break;
                 }
             }
         }
@@ -374,12 +364,16 @@ class AlarmdecoderPlatform {
         return true;
     }
 
+    _zoneValue(zone) {
+        if (!zone || !zone.accessory || typeof zone.faulted !== 'boolean') return undefined;
+        return zone.accessory.getService(Service.MotionSensor) ? zone.faulted : Number(zone.faulted);
+    }
+
     getZoneState(displayName, callback) {
         debug('getting state for Zone: '+displayName);
         this._read(callback, () => {
             const z = this.alarmSystem.alarmZones.find(z => (z.zoneID+' '+z.name) == displayName);
-            if (!z || !z.accessory) return undefined; // unknown zone -> No Response, not "closed"
-            return z.accessory.getService(Service.MotionSensor) ? z.faulted : (z.faulted ? 1 : 0);
+            return this._zoneValue(z);
         });
     }
 
@@ -393,6 +387,7 @@ class AlarmdecoderPlatform {
     }
 
     getSwitchState(switchType, callback) {
+        if (this.customButtons.has(switchType)) return callback(null, false);
         debug('getting state for Switch: '+ switchType);
         this._read(callback, () => {
             const st = this.alarmSystem.state;
@@ -403,7 +398,20 @@ class AlarmdecoderPlatform {
 
     async setSwitchState(state, switchType, callback) {
         debug('setting switch '+switchType+' to '+state);
-        if (!state) //switch is turnning off so disarm
+        if (this.customButtons.has(switchType)) {
+            if (!state) return callback(null);
+            const sent = await this.alarmSystem.sendKeys(this.customButtons.get(switchType));
+            if (!sent) return callback(new Error('Custom command failed'));
+            callback(null);
+            setTimeout(() => {
+                const button = this.switchAccessories.find(a => a.displayName === switchType);
+                if (button) button.getService(Service.Switch).updateCharacteristic(Characteristic.On, false);
+            }, 250);
+            return;
+        }
+        if (!builtins.includes(switchType)) return callback(new Error('Unknown switch'));
+        // All built-in switches, including panic and chime, require disarm on off.
+        if (!state)
             await this.setAlarmtoState(Characteristic.SecuritySystemTargetState.DISARM, callback);
         else {
             if (switchType == 'panic')

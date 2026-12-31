@@ -26,7 +26,7 @@ load('index.js', {debug, './alarmsystems':{}}, (fn, ms) => timers.push({fn, ms})
 function fixture() {
     const p = Object.create(Platform.prototype);
     const panel = {state:3, alarmZones:[], getAlarmState: async () => true, setAlarmState: async () => true};
-    Object.assign(p, {alarmSystem:panel, log:debug(), switchAccessories:[]});
+    Object.assign(p, {alarmSystem:panel, log:debug(), switchAccessories:[], customButtons:new Map()});
     const handlers = {}, updates = {};
     const service = {
         getCharacteristic(key) {
@@ -132,6 +132,90 @@ async function run() {
     assert.strictEqual(i.state, 1);
     assert(!i.axiosConfig.params);
     assert(!JSON.stringify(logs).includes('dummy-pin'));
+    const rows = [{number:1, name:'Motion', state:true}];
+    const posted = [];
+    const http = {
+        async get(url) {
+            return {status:200, data:url === 'zones' ? {zones:rows} :
+                {partitions:[{armed:false, condition_flags:[]}]}};
+        },
+        async post(url, data) {
+            posted.push(JSON.parse(data).keys);
+            return {status:204};
+        }
+    };
+    const adapters = {debug, './base.js':base, axios:http};
+    const alarms = {
+        Interlogix:load('alarmsystems/interlogix.js', adapters).Interlogix,
+        HoneywellDSC:load('alarmsystems/honeywell.js', adapters).HoneywellDSC
+    };
+    Service.Switch = 'switch';
+    Service.ContactSensor = 'contact';
+    Characteristic.SecuritySystemTargetState = {DISARM:3};
+    class Accessory {
+        constructor(name, uuid) { this.displayName = name; this.UUID = uuid; this.values = []; }
+        on() { return this; }
+        addService(type) { this.type = type; }
+        getService(type) { if (type === this.type || type === 'info') return this; }
+        getCharacteristic() { return this; }
+        setCharacteristic() { return this; }
+        updateCharacteristic(key, value) { this.values.push(value); return this; }
+    }
+    const registered = [], removed = [];
+    const api = {
+        on() {},
+        registerPlatformAccessories(plugin, platform, list) { registered.push(...list); },
+        unregisterPlatformAccessories(plugin, platform, list) { removed.push(...list); }
+    };
+    load('index.js', {debug, './alarmsystems':alarms}, fn => timers.push({fn}))({
+        platformAccessory:Accessory, hap:{Service, Characteristic, uuid:{generate:name => name}},
+        registerPlatform(name, id, ctor) { Platform = ctor; }
+    });
+    const nx = new Platform(debug(), {name:'NX', platformType:'Interlogix', zoneURL:'zones'}, api);
+    await nx.initPlatform();
+    const motion = nx.alarmSystem.alarmZones[0].accessory;
+    assert.strictEqual(motion.values.pop(), true);
+    rows[0] = {number:'1', name:'Motion', state:null};
+    rows.push({number:2, name:'Door', state:1});
+    assert(await nx._getStateFromAlarm(true));
+    assert.strictEqual(nx.alarmSystem.alarmZones.length, 2);
+    assert(motion.values.pop() instanceof Error);
+    assert((await read(cb => nx.getZoneState('1 Motion', cb))).error);
+    assert.strictEqual((await read(cb => nx.getZoneState('2 Door', cb))).value, 1);
+    rows.pop();
+    rows[0].state = 0;
+    await nx._getStateFromAlarm(true);
+    assert.strictEqual(motion.values.pop(), false);
+    assert((await read(cb => nx.getZoneState('2 Door', cb))).error);
+    assert.strictEqual(registered.filter(a => a.displayName === '2 Door').length, 1);
+    console.log('PASS Interlogix new, missing, mixed ID and null zones');
+
+    const config = {name:'Alarm', platformType:'Honeywell', setPIN:'mock',
+        useSwitches:['panic','chime','away','away','unknown'],
+        customButtons:[{name:'Button',keys:'TEST'}, {name:'panic',keys:'ignored'}]};
+    const hp = new Platform(debug(), config, api);
+    for (const name of ['panic','night']) {
+        const a = new Accessory(name, name);
+        a.addService('switch');
+        hp.configureAccessory(a);
+    }
+    hp._syncSwitches();
+    hp._syncSwitches();
+    assert.deepStrictEqual(removed.map(a => a.displayName), ['night']);
+    assert.strictEqual(hp.switchAccessories.length, 4);
+    assert.strictEqual(config.useSwitches.length, 5);
+    const write = (name, state) => read(cb => hp.setSwitchState(state, name, cb));
+    for (const name of ['panic','chime','away','stay','night'])
+        assert(!(await write(name, false)).error);
+    assert.deepStrictEqual(posted, Array(5).fill('mock1'));
+    assert((await write('unknown', false)).error);
+    assert(!(await write('Button', true)).error);
+    timers.shift().fn();
+    assert.strictEqual(hp.switchAccessories.find(a => a.displayName === 'Button').values.pop(), false);
+    assert(!(await write('Button', false)).error);
+    assert.strictEqual(posted.length, 6);
+    assert.strictEqual(posted[5], 'TEST');
+    console.log('PASS cached switches, built-in disarm and momentary custom commands');
     console.log('PASS request timeout, error redaction and failed Interlogix command');
 }
 const watchdog = setTimeout(() => { throw new Error('Unresolved test callback'); }, 3000);

@@ -18,8 +18,8 @@
     "networkX"
   ],
   "engines": {
-    "node": ">=8.0.0",
-    "homebridge": ">=0.2.0"
+    "node": "^22.20.0 || ^24 || ^26",
+    "homebridge": ">=1.8.0 <3"
   },
   "author": "Shaun Baker",
   "repository": {
@@ -27,8 +27,8 @@
     "url": "https://github.com/aficustree/homebridge-alarmdecoder-platform.git"
   },
   "dependencies": {
-    "axios": "^0.21.1",
-    "debug": "^3.2.6"
+    "axios": "^1.23.0",
+    "debug": "^4.4.3"
   },
   "readmeFilename": "README.md",
   "bugs": {
@@ -36,6 +36,7 @@
   },
   "main": "index.js",
   "scripts": {
-    "test": "node test/state.js"
+    "test": "node test/state.js",
+    "test:http": "node test/http.js"
   }
 }
