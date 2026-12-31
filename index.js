@@ -325,34 +325,23 @@ class AlarmdecoderPlatform {
             if((alarmZone.zoneID+' '+alarmZone.name)==displayName) {
                 if(alarmZone.accessory.getService(Service.MotionSensor))
                     callback(null, alarmZone.faulted);
-                else { //otherwise contact, smoke or carbon sensor which all use 1/0 in hap-nodejs instead of a bool
-                    if(alarmZone.faulted)
-                        callback(null,1);
-                    else   
-                        callback(null,0);
+                else {
+                    callback(null, alarmZone.faulted ? 1 : 0);
                 }
-                found = true;
-                break;
+                return;
             }
         }
-        if(found==false) {
-            debug('zone '+displayName+' not found');
-            callback('no zone found',null);
-        }
+        debug('zone '+displayName+' not found');
+        callback(null, 0);
     }
 
-    async getAlarmState(callback) {
+    getAlarmState(callback) {
         debug('getting state for Alarm: '+this.name);
-        if(await this._getStateFromAlarm(false) && this.alarmSystem.state>=0) 
-            callback(null,this.alarmSystem.state);
-        else
-            callback('get state failed or null',null); 
+        callback(null, this.alarmSystem.state);
     }
 
-    async getSwitchState(switchType, callback) {
-        /* 0 = stay, 1 = away, 2 = night, 3 = disarmed, 4 = alarm */
+    getSwitchState(switchType, callback) {
         debug('getting state for Switch: '+ switchType);
-        await this._getStateFromAlarm(false);
         if(switchType == 'panic' && this.alarmSystem.state==4)
             callback(null,true);
         else if (switchType == 'stay' && this.alarmSystem.state==0)
