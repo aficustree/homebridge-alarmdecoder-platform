@@ -2,8 +2,13 @@
 
 Homebridge dynamic platform plugin for the alarmdecoder (alarmdecoder.com) interface to Honeywell/DSC Systems & Interlogix (formerly GE Security, Caddx, NetworX) Systems.
 
+> [!IMPORTANT]
+> I no longer have the alarm hardware needed to test this plugin end to end. I use AI coding agents to help keep the plugin and its dependencies current. Automated tests cover simulated panel responses, but I can’t verify how updates work on a physical panel.
+>
+> If something doesn’t work on your system, please [open an issue](https://github.com/aficustree/homebridge-alarmdecoder-platform/issues/new). If you have a fix, [pull requests](https://github.com/aficustree/homebridge-alarmdecoder-platform/compare) are welcome.
+
 * For Honeywell/DSC: You must have a functioning [alarmdecoder-webapp](https://www.alarmdecoder.com/wiki/index.php/AlarmDecoder_WebApp) for the homebridge plugin to contact (via the rest API). **Please make sure your webapp is updated** with the latest alarmdecoder python package. The alarmdecoder webui must be setup to push alarm events and zone status changes using the enclosed directions.
-* For Interlogix/GE: You must have the Interlogix NX-584E board or a NX8E alarm system and an installed and a working installation of the [NX584 Interface Library](https://github.com/kk7ds/pynx584) built by [kk7ds](https://github.com/kk7ds). Note the *Interlogix branch was written for a friend and is fairly untested, please report any issues*
+* For Interlogix/GE: You must have the Interlogix NX-584E board or a NX8E alarm system and an installed and a working installation of the [NX584 Interface Library](https://github.com/kk7ds/pynx584) built by [kk7ds](https://github.com/kk7ds).
 
 This plugin exposes the security system and any configured contact sensors or motion sensors (i.e., the security system's zones) to HomeKit/Homebridge for use in further automations.
 
@@ -103,9 +108,11 @@ If you found this useful, free free to donate.
 
 [![paypal](https://www.paypalobjects.com/en_US/i/btn/btn_donateCC_LG.gif)](https://www.paypal.com/cgi-bin/webscr?cmd=_donations&business=64GXC73EV4ANN&currency_code=USD&source=url)
 
-## Issues
+## Reporting issues and contributing fixes
 
-If you find any issues or just have questions, open an issue on github. I will try my best to answer but only have my own honeywell system to troubleshoot.
+Please include your panel model, plugin version, Homebridge and Node.js versions, steps to reproduce the problem, and what you expected to happen. Remove PINs, API keys and other sensitive details from logs and configuration snippets before posting.
+
+If you submit a pull request, describe how you tested the change and mention which hardware you used, if any.
 
 ## License
 
