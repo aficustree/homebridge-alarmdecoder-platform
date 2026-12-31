@@ -50,6 +50,20 @@ async function run() {
     const batch = await Promise.all(Array.from({length:20}, () => read(handlers.currentget)));
     assert(batch.every(r => r.value === 3));
     assert.strictEqual(calls, 1);
+    const zone = name => read(cb => p.getZoneState(name, cb));
+    assert((await zone('99 Missing')).error);
+    panel.alarmZones = [
+        {zoneID:1, name:'Door', faulted:false, accessory:{getService:() => null}},
+        {zoneID:2, name:'Hall', faulted:true, accessory:{getService:t => t === 'motion'}}
+    ];
+    assert.strictEqual((await zone('1 Door')).value, 0);
+    panel.alarmZones[0].faulted = true;
+    assert.strictEqual((await zone('1 Door')).value, 1);
+    assert.strictEqual((await zone('2 Hall')).value, true);
+    assert.strictEqual((await read(cb => p.getSwitchState('away', cb))).value, false);
+    assert.strictEqual(calls, 1);
+    panel.alarmZones = [];
+    console.log('PASS missing zone, contact, motion and cached switch reads');
     panel.state = 4;
     await p._getStateFromAlarm(true);
     assert.strictEqual(updates.current, 4);
